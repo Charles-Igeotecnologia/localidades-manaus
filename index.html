@@ -846,7 +846,7 @@
                 <div class="bg-emerald-500/10 text-emerald-400 p-2.5 rounded-xl border border-emerald-500/20 mr-2 flex items-center justify-center">
                     <i data-lucide="search" class="w-4 h-4"></i>
                 </div>
-                <input type="text" id="search-input" placeholder="Buscar bairro, condomínio, conjunto..." class="flex-1 bg-transparent text-slate-200 pl-1 pr-8 py-2 text-sm focus:outline-none placeholder-slate-500" />
+                <input type="text" id="search-input" placeholder="Buscar bairro, localidade ou endereço..." class="flex-1 bg-transparent text-slate-200 pl-1 pr-8 py-2 text-sm focus:outline-none placeholder-slate-500" />
                 <button id="clear-search-btn" class="hidden absolute right-4 text-slate-400 hover:text-slate-200">
                     <i data-lucide="x" class="w-4 h-4"></i>
                 </button>
@@ -961,7 +961,7 @@
                 <span class="hidden md:inline">Centralizar</span>
             </button>
             <!-- Limpar Seleção -->
-            <button onclick="clearSelection()" class="bg-slate-950 border border-slate-800 hover:bg-slate-900 hover:border-slate-700 text-slate-300 w-10 h-10 md:w-auto md:h-auto p-2.5 md:px-3.5 md:py-2.5 rounded-xl text-xs font-semibold shadow-2xl flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer" title="Limpar Seleção e Medição">
+            <button onclick="clearSelection(); clearAddressMarker()" class="bg-slate-950 border border-slate-800 hover:bg-slate-900 hover:border-slate-700 text-slate-300 w-10 h-10 md:w-auto md:h-auto p-2.5 md:px-3.5 md:py-2.5 rounded-xl text-xs font-semibold shadow-2xl flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer" title="Limpar Seleção e Medição">
                 <i data-lucide="trash-2" class="w-4 h-4 text-red-400"></i>
                 <span class="hidden md:inline">Limpar</span>
             </button>
@@ -1996,6 +1996,12 @@
         const clearSearchBtn = document.getElementById('clear-search-btn');
 
         searchInput.addEventListener('input', triggerSearch);
+        searchInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                searchAddress(searchInput.value);
+            }
+        });
 
         // Normaliza texto para busca: minúsculas e sem acentos ("São Jorge" == "sao jorge")
         function normalizeText(str) {
@@ -2033,9 +2039,10 @@
                 searchResults.innerHTML = `
                     <div class="p-4 text-xs text-slate-500 text-center flex flex-col items-center gap-1">
                         <i data-lucide="alert-circle" class="w-4 h-4 text-slate-600"></i>
-                        Nenhum resultado encontrado.
+                        Nenhum bairro ou localidade encontrado.
                     </div>
                 `;
+                appendAddressSearchRow();
                 searchResults.classList.remove('hidden');
                 lucide.createIcons();
                 return;
@@ -2060,8 +2067,196 @@
 
                 searchResults.appendChild(div);
             });
+            appendAddressSearchRow();
             searchResults.classList.remove('hidden');
             lucide.createIcons();
+        }
+
+        // ===== BUSCA DE ENDEREÇOS / LOGRADOUROS (Nominatim - OpenStreetMap) =====
+        // Política de uso do Nominatim: sem autocomplete (só consulta ao confirmar com Enter ou clique),
+        // no máximo 1 requisição por segundo, cache de resultados e atribuição ao OpenStreetMap.
+        // https://operations.osmfoundation.org/policies/nominatim/
+        const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
+        const MANAUS_VIEWBOX = '-60.80,-2.05,-59.28,-3.23'; // oeste,norte,leste,sul (limite do município)
+        const geocodeCache = new Map();
+        let lastGeocodeTime = 0;
+        let addressMarker = null;
+
+        function escapeHtml(str) {
+            return (str || '').toString().replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        function appendAddressSearchRow() {
+            const q = searchInput.value.trim();
+            if (q.length < 3) return;
+            const row = document.createElement('div');
+            row.id = 'address-search-row';
+            row.className = "flex items-center gap-2 px-4 py-2.5 bg-slate-900/60 hover:bg-slate-900 cursor-pointer transition-colors";
+            row.innerHTML = `
+                <i data-lucide="map-pin" class="w-3.5 h-3.5 text-amber-400 shrink-0"></i>
+                <span class="text-xs text-slate-300 truncate">Buscar endereço: <b class="text-white">${escapeHtml(q)}</b></span>
+                <span class="ml-auto text-[9px] text-slate-500 shrink-0">Enter ↵</span>
+            `;
+            row.addEventListener('click', (e) => { e.stopPropagation(); searchAddress(q); });
+            searchResults.appendChild(row);
+        }
+
+        async function searchAddress(query) {
+            query = (query || '').trim();
+            if (query.length < 3) return;
+            const key = normalizeText(query);
+
+            let results = geocodeCache.get(key);
+            if (!results) {
+                const wait = 1000 - (Date.now() - lastGeocodeTime);
+                if (wait > 0) await new Promise(r => setTimeout(r, wait));
+                lastGeocodeTime = Date.now();
+
+                renderAddressStatus('Buscando endereço no OpenStreetMap...', 'loader');
+                const params = new URLSearchParams({
+                    q: query,
+                    format: 'jsonv2',
+                    addressdetails: '1',
+                    limit: '8',
+                    countrycodes: 'br',
+                    viewbox: MANAUS_VIEWBOX,
+                    bounded: '1',
+                    'accept-language': 'pt-BR'
+                });
+                try {
+                    const resp = await fetch(`${NOMINATIM_URL}?${params.toString()}`, { headers: { 'Accept': 'application/json' } });
+                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                    results = await resp.json();
+                    geocodeCache.set(key, results);
+                } catch (err) {
+                    renderAddressStatus('Não foi possível consultar o serviço de endereços. Tente novamente em instantes.', 'wifi-off');
+                    return;
+                }
+            }
+            renderAddressResults(results);
+        }
+
+        function renderAddressStatus(msg, icon) {
+            const old = document.getElementById('address-results');
+            if (old) old.remove();
+            const row = document.getElementById('address-search-row');
+            const box = document.createElement('div');
+            box.id = 'address-results';
+            box.className = 'px-4 py-3 text-[11px] text-slate-400 flex items-center gap-2 border-t border-slate-900';
+            box.innerHTML = `<i data-lucide="${icon}" class="w-3.5 h-3.5 text-slate-500"></i><span>${escapeHtml(msg)}</span>`;
+            if (row) row.replaceWith(box); else searchResults.appendChild(box);
+            searchResults.classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        function formatAddress(r) {
+            const a = r.address || {};
+            const via = a.road || a.pedestrian || a.footway || a.residential || r.name || '';
+            const numero = a.house_number ? ', ' + a.house_number : '';
+            const titulo = (via + numero) || (r.display_name || '').split(',')[0];
+            const bairro = a.suburb || a.neighbourhood || a.quarter || a.city_district || '';
+            const detalhe = [bairro, a.postcode].filter(Boolean).join(' · ');
+            return { titulo, detalhe };
+        }
+
+        function renderAddressResults(results) {
+            const old = document.getElementById('address-results');
+            if (old) old.remove();
+            const row = document.getElementById('address-search-row');
+            const box = document.createElement('div');
+            box.id = 'address-results';
+            box.className = 'flex flex-col border-t border-slate-900';
+
+            if (!results || results.length === 0) {
+                box.innerHTML = `<div class="px-4 py-3 text-[11px] text-slate-500">Nenhum endereço encontrado em Manaus para esta busca.</div>`;
+            } else {
+                results.forEach(r => {
+                    const { titulo, detalhe } = formatAddress(r);
+                    const div = document.createElement('div');
+                    div.className = "flex flex-col px-4 py-2.5 hover:bg-slate-900 border-b border-slate-900/50 cursor-pointer transition-colors";
+                    div.innerHTML = `
+                        <div class="flex justify-between items-center gap-2">
+                            <span class="text-xs font-bold text-white truncate">${escapeHtml(titulo)}</span>
+                            <span class="text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border bg-amber-500/10 text-amber-400 border-amber-500/20">Endereço</span>
+                        </div>
+                        <span class="text-[10px] text-slate-500 mt-0.5 truncate">${escapeHtml(detalhe || r.display_name)}</span>
+                    `;
+                    div.addEventListener('click', (e) => { e.stopPropagation(); gotoAddress(r); });
+                    box.appendChild(div);
+                });
+            }
+            const attr = document.createElement('div');
+            attr.className = 'px-4 py-1.5 text-[9px] text-slate-600 text-right';
+            attr.innerHTML = 'Endereços: © colaboradores do <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" class="underline hover:text-slate-400">OpenStreetMap</a> · Nominatim';
+            box.appendChild(attr);
+
+            if (row) row.replaceWith(box); else searchResults.appendChild(box);
+            searchResults.classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        // Identifica bairro/zona do ponto pela malha oficial (ponto-em-polígono)
+        function pointInRing(lng, lat, ring) {
+            let inside = false;
+            for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+                const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+                if (((yi > lat) !== (yj > lat)) && (lng < (xj - xi) * (lat - yi) / (yj - yi) + xi)) inside = !inside;
+            }
+            return inside;
+        }
+        function findBairroAt(lat, lng) {
+            for (const f of bairrosData.features) {
+                const g = f.geometry;
+                const polys = g.type === 'Polygon' ? [g.coordinates] : (g.type === 'MultiPolygon' ? g.coordinates : []);
+                for (const poly of polys) {
+                    if (pointInRing(lng, lat, poly[0]) && !poly.slice(1).some(h => pointInRing(lng, lat, h))) return f.properties;
+                }
+            }
+            return null;
+        }
+
+        function clearAddressMarker() {
+            if (addressMarker) { map.removeLayer(addressMarker); addressMarker = null; }
+        }
+
+        function gotoAddress(r) {
+            searchResults.classList.add('hidden');
+            if (window.innerWidth < 768) {
+                const sContainer = document.getElementById('search-container');
+                if (sContainer) {
+                    sContainer.classList.add('hidden');
+                    sContainer.classList.remove('mobile-search-active');
+                    document.body.classList.remove('search-open');
+                }
+            }
+            const lat = parseFloat(r.lat), lng = parseFloat(r.lon);
+            const { titulo, detalhe } = formatAddress(r);
+            const bairro = findBairroAt(lat, lng);
+
+            if (addressMarker) map.removeLayer(addressMarker);
+            addressMarker = L.marker([lat, lng], {
+                icon: L.divIcon({ className: 'bg-transparent', html: '<div class="sonar-ping-blue"></div>', iconSize: [14, 14], iconAnchor: [7, 7] })
+            }).addTo(map);
+
+            const popup = `
+                <div class="p-2.5 flex flex-col gap-1.5 min-w-[220px] text-slate-100 font-sans">
+                    <span class="text-[9px] font-bold text-amber-400 uppercase tracking-wide">Endereço (OpenStreetMap)</span>
+                    <h4 class="text-xs font-bold text-white">${escapeHtml(titulo)}</h4>
+                    <span class="text-[10px] text-slate-400">${escapeHtml(detalhe)}</span>
+                    <div class="flex flex-col gap-0.5 text-[10px] text-slate-300 border-t border-slate-800 pt-1.5 mt-1">
+                        <div class="flex justify-between gap-2"><span class="text-slate-500">Bairro oficial:</span><span class="font-semibold">${bairro ? escapeHtml(bairro.NOME_BAIRR) : 'Fora da malha de bairros'}</span></div>
+                        <div class="flex justify-between gap-2"><span class="text-slate-500">Zona:</span><span class="font-semibold">${bairro ? escapeHtml(bairro.ZONAS) : '-'}</span></div>
+                        <div class="flex justify-between gap-2 font-mono"><span class="text-slate-500 font-sans">Lat, Lng:</span><span>${lat.toFixed(6)}, ${lng.toFixed(6)}</span></div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 mt-1.5">
+                        <button onclick="copyToClipboard('${lat.toFixed(6)}, ${lng.toFixed(6)}')" class="py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold rounded-lg border border-slate-700">Copiar</button>
+                        <a href="https://www.google.com/maps?q=${lat},${lng}" target="_blank" rel="noopener" class="py-1.5 bg-emerald-500 hover:bg-emerald-600 text-slate-950 text-center font-bold text-[10px] rounded-lg">Maps</a>
+                    </div>
+                    <span class="text-[8px] text-slate-600 mt-1">Posição aproximada. Fonte: © colaboradores do OpenStreetMap</span>
+                </div>`;
+            addressMarker.bindPopup(popup);
+            map.flyTo([lat, lng], 17, { animate: true, duration: 1.2 });
+            setTimeout(() => addressMarker && addressMarker.openPopup(), 1250);
         }
 
         function gotoFeature(item) {
