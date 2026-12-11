@@ -7,7 +7,7 @@ Construído utilizando **Leaflet.js**, **Tailwind CSS** e **Lucide Icons** para 
 ## 🚀 Funcionalidades
 
 1. **Navegação Cartográfica Avançada**:
-   * Alternância entre mapas base: Vetor (OSM), Imagem de Satélite (Esri), Satélite Híbrido (Google Maps com logradouros sobrepostos) e Tema Escuro (CartoDB).
+   * Alternância entre mapas base: Vetor (OSM), Imagem de Satélite (Esri) e Satélite Híbrido (Esri World Imagery com logradouros e rótulos de referência Esri sobrepostos).
    * Rótulos permanentes dos bairros com **Halo Cartográfico** (contorno preto de alto contraste) que garante leitura ideal sobre o satélite.
    * Destaques visuais e tooltips (*rótulos flutuantes*) ao passar o mouse pelas feições.
 
